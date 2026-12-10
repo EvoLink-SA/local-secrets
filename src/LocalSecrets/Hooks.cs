@@ -233,7 +233,7 @@ static class Hooks
         return clipboard || (displayOpen && !browser);
     }
 
-    static readonly string[] AutomatedPromptTags = ["<task-notification>", "<side-sessions-event>", "<ci-monitor-event>"];
+    static readonly string[] AutomatedPromptTags = ["<task-notification>", "<agent-message", "<side-sessions-event>", "<ci-monitor-event>"];
 
     internal static bool IsAutomatedPrompt(string prompt)
     {

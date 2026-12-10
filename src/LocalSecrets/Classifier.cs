@@ -86,11 +86,16 @@ static partial class Classifier
     {
         var t = v.Trim();
         if (BareVariableRx().IsMatch(t)) return "";
-        return t.Contains('$') ? InterpolationRx().Replace(t, "") : t;
+        return t.Contains('$') ? PathVariableRx().Replace(InterpolationRx().Replace(t, ""), "") : t;
     }
 
     [GeneratedRegex(@"\$\{[A-Za-z_][A-Za-z0-9_]*(?:[:]?[\-?+=][^}]*)?\}|\$\([^)]*\)")]
     private static partial Regex InterpolationRx();
+
+    // $VAR comme segment de chemin (/run/user/$U/bus), ou « $ » d'un $(...) coupé en fin de valeur.
+    // Un « $ » au milieu d'un mot (Pa$sword) reste : il fait partie de la valeur.
+    [GeneratedRegex(@"(?<=/)\$(?:[A-Za-z_][A-Za-z0-9_]*)?(?=/|$)")]
+    private static partial Regex PathVariableRx();
 
     [GeneratedRegex(@"^\$[A-Za-z_][A-Za-z0-9_]*$")]
     private static partial Regex BareVariableRx();
@@ -292,18 +297,31 @@ static partial class Classifier
         if (StrongShape(v) != null) return true;
         var kind = OutputNameKind(key);
         if (kind == NameKind.Neutral) return false;
+        if (IsCodeVariable(key, v)) return false;
+        // sessionId, SESSION_ID : un identifiant (local_<uuid>), pas un jeton.
+        if (kind == NameKind.Weak && Tokens(key).Contains("ID") && PrefixedUuidRx().IsMatch(v)) return false;
         var looksSecret = (IsHighEntropy(v) || IsPasswordLike(v)) && !LooksStructured(v);
         if ((kind == NameKind.Weak || valueMustLookSecret) && !looksSecret) return false;
         return Classify(key, v, Annotation.None).Secret;
     }
 
-    // Plusieurs morceaux lisibles (unix:path=/run/user/1000/bus, tcp:db:5432) : une adresse ou un
-    // chemin, pas une chaîne aléatoire.
+    // Plusieurs morceaux lisibles (unix:path=/run/user/1000/bus, tcp:db:5432, SERVER=sql01.local) :
+    // une adresse ou un chemin, pas une chaîne aléatoire.
     static bool LooksStructured(string v)
     {
         var parts = v.Split(['/', ':', '=', ',', ';', '@', ' '], StringSplitOptions.RemoveEmptyEntries);
         return parts.Length >= 2
-               && parts.All(p => NumberRx().IsMatch(p) || (WordRx().IsMatch(p) && CharClasses(p) <= 2 && !LooksRandom(p)));
+               && parts.All(p => NumberRx().IsMatch(p) || HostRx().IsMatch(p) || (WordRx().IsMatch(p) && CharClasses(p) <= 2 && !LooksRandom(p)));
+    }
+
+    // Code : « self.secrets: Path » (attribut typé) ou « monde.secrets = fichier_secrets » (variable
+    // nommée d'après la clé). La valeur est un nom de variable, pas un secret.
+    static bool IsCodeVariable(string key, string v)
+    {
+        if (!CodeIdentifierRx().IsMatch(v)) return false;
+        if (key.StartsWith("self.", StringComparison.Ordinal) || key.StartsWith("this.", StringComparison.Ordinal)) return true;
+        var last = Tokens(key).LastOrDefault();
+        return last != null && v.Contains('_') && Tokens(v).Contains(last);
     }
 
     static bool LooksLikeSecretValue(string v)
@@ -349,6 +367,8 @@ static partial class Classifier
     [GeneratedRegex(@"^[A-Za-z][A-Za-z0-9_\-]*:\d{1,5}$")] private static partial Regex HostPortRx();
     [GeneratedRegex(@"^[^@\s:/]+@[A-Za-z0-9.\-]+\.[A-Za-z]{2,}$")] private static partial Regex EmailRx();
     [GeneratedRegex(@"^[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12}$")] private static partial Regex UuidRx();
+    [GeneratedRegex(@"^(?:[A-Za-z]+[_\-])?[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12}$")] private static partial Regex PrefixedUuidRx();
+    [GeneratedRegex(@"^[A-Za-z_][A-Za-z_]*$")] private static partial Regex CodeIdentifierRx();
     [GeneratedRegex(@"^([A-Za-z]:[\\/]|\\\\|/|~[\\/]|\.{1,2}[\\/])")] private static partial Regex RootedPathRx();
     [GeneratedRegex(@"^[A-Za-z0-9._\-]+(/[A-Za-z0-9._\-]+)+/?$")] private static partial Regex RelPathRx();
     [GeneratedRegex(@"^[a-z0-9]+([._/\-][a-z0-9]+)*(:[A-Za-z0-9._\-]+)?(@sha256:[a-f0-9]{64})?$")] private static partial Regex ImageRx();

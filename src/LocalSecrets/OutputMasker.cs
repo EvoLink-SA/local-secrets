@@ -34,6 +34,8 @@ static partial class OutputMasker
     {
         var key = m.Groups["k"].Value;
         var value = m.Groups["v"].Value.Trim().Trim('"', '\'').Replace("\\\"", "\"").Replace("\\\\", "\\");
+        // Fin de ligne échappée d'une chaîne de code ("CLÉ=valeur\n") : elle ne fait pas partie de la valeur.
+        value = EscapedNewlineRx().Replace(value, "");
         if (neverMask.Contains(key, StringComparer.OrdinalIgnoreCase)) return m.Value;
         // « local-secrets : ... » est le préfixe des messages de l'outil, et « # local-secrets: ignore »
         // son marqueur : le mot « secret » du nom ne fait pas de la suite une valeur à cacher.
@@ -85,9 +87,13 @@ static partial class OutputMasker
     [GeneratedRegex(@"(?m)^[ \t]*(?<k>[0-9]*[A-Za-z_][A-Za-z0-9_.\-]{0,60})[ \t]+=[ \t]+(?<v>[^\s#;""'\[][^\r\n]*?)[ \t]*\r?$")]
     private static partial Regex IniRx();
 
-    // .pgpass : hôte:port:base:utilisateur:mot de passe (port numérique ou *)
-    [GeneratedRegex(@"(?m)^[^:\s#]+:(?:\d+|\*):[^:\s]+:[^:\s]+:(?<v>[^\s:]+)\r?$")]
+    // .pgpass : hôte:port:base:utilisateur:mot de passe (port numérique ou *). Ni « = » ni « / »
+    // dans la base et l'utilisateur : « fichier:14:PATH=/usr/bin:/bin » est une ligne de grep -n.
+    [GeneratedRegex(@"(?m)^[^:\s#]+:(?:\d+|\*):[^:\s=/]+:[^:\s=/]+:(?<v>[^\s:]+)\r?$")]
     private static partial Regex PgpassRx();
+
+    [GeneratedRegex(@"(\\[rn])+$")]
+    private static partial Regex EscapedNewlineRx();
 
     // .netrc : « password X », sur la ligne d'une machine ou seul sur sa ligne
     [GeneratedRegex(@"(?m)(?:^|[ \t])password[ \t]+(?<v>\S+)")]

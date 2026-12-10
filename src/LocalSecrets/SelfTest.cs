@@ -189,8 +189,31 @@ static class SelfTest
             "pattern: ^(?:[a-z0-9]+(?:-[a-z0-9]+)*)$",
             "IMAGE_DIGEST=sha256:9f86d081884c7d659a2feaa0c55ad015a3bf4f1b2b0b822cd15d6c15b0f00a08",
             "// CLÉ=valeur sans espaces (.env, printenv, set, --password=...)",
+            // 0.2.6 : cas relevés dans une session réelle
+            "hermes-config/qmd-daemon.service:14:Environment=PATH=/usr/local/bin:/usr/bin:/bin",
+            "env XDG_RUNTIME_DIR=/run/user/$U DBUS_SESSION_BUS_ADDRESS=unix:path=/run/user/$U/bus systemctl --user restart qmd",
+            "export XDG_RUNTIME_DIR=/run/user/$(id -u hermes) DBUS_SESSION_BUS_ADDRESS=unix:path=/run/user/$(id -u hermes)/bus; systemctl",
+            "KB_SQL_DSN=...SERVER=sql01.evolink.local,1433;DATABASE=IABUFFER;UID=***;PWD=***;Encrypt=yes",
+            "        monde.secrets = fichier_secrets",
+            "        self.secrets: Path",
+            "{\"sessionId\":\"local_7e0dedd5-4373-48a2-b666-36547ef7b9f6\",\"remoteControlState\":\"on\"}",
+            "CLE_D_ESSAI=ma-valeur",
+            "    bac.ecrire(racine / \"etc/secrets.env\", \"CLE_D_ESSAI=ma-valeur\\n\")",
+            "KB_SQL_DSN=essai",
         ];
         foreach (var c in clean) Check(M(c) == c, "intact : " + (c.Length > 70 ? c[..70] + "..." : c));
+        string[] stillSecret =
+        [
+            "db.local:5432:app:appuser:Xk9#mP2vL!q",
+            "DB_PASSWORD=Pa$sword123",
+            "spring.datasource.password: Xk9#mP2vL!q",
+            "self.password = \"Xk9#mP2vL!q\"",
+            "SESSION_TOKEN=Xk9mQ2vL7pR4wZ8nT3bY",
+            "KB_SQL_DSN=Driver={ODBC};SERVER=sql01.local;PWD=Xk9#mP2vL!q",
+        ];
+        foreach (var c in stillSecret) Check(M(c) != c, "toujours masqué : " + c[..Math.Min(40, c.Length)]);
+        Check(Hooks.IsAutomatedPrompt("<agent-message from=\"a16c\">\n[Subagent hand-back] secret: Xk9#mP2vL!q"),
+              "rapport de sous-agent reconnu");
         Check(Classifier.ScanText("voici mon hooks.json : \"matcher\": \"Read|Edit|Grep|Bash|PowerShell|mcp__.*\"").Count == 0,
               "config JSON collée dans un message, sans secret : envoyée");
 
