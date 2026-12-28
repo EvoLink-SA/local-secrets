@@ -165,19 +165,29 @@ static class Hooks
         var settings = Settings.Load();
         var genericOn = settings.OutputMaskingFor(cwd, out _);
         var unreadable = new List<string>();
-        if ((vault.Secrets.Count > 0 || genericOn) && input["tool_response"] is { } response)
+        // Les .env en clair cités dans un résultat de recherche sont protégés comme le coffre, réglage générique ou non.
+        var foundEnv = new List<string>();
+        List<RedactPattern> envPatterns = [];
+        var envHits = new SortedSet<string>(StringComparer.Ordinal);
+        if (input["tool_response"] is { } found)
+        {
+            string?[] folders = [cwd, Paths.Full(Str(ti, "path"), cwd), Guards.EffectiveCwd(Str(ti, "command") ?? "", cwd), ProjectRoot(cwd)];
+            foundEnv = FoundEnvFiles.In(Strings(found), folders.OfType<string>().Distinct(Paths.Comparer).ToList());
+            if (foundEnv.Count > 0) envPatterns = FoundEnvFiles.Patterns(foundEnv, settings.NeverMask);
+        }
+        if ((vault.Secrets.Count > 0 || genericOn || envPatterns.Count > 0) && input["tool_response"] is { } response)
         {
             var patterns = vault.Secrets.Count > 0 ? Redactor.Variants(Vault.DecryptAll(vault, unreadable)) : [];
             replaced = RedactNode(response.DeepClone(), s =>
             {
-                var r = Redactor.Redact(s, patterns, hits);
+                var r = Redactor.Redact(Redactor.Redact(s, patterns, hits), envPatterns, envHits);
                 return genericOn ? OutputMasker.Mask(r, settings.NeverMask, generic) : r;
             });
         }
         // Secrets illisibles (coffre verrouillé, créé ailleurs) : leurs valeurs ne seraient pas masquées.
         // Signalé une fois par session, pas à chaque outil.
         var unreadableNotice = unreadable.Count > 0 && NoticeOnce(Str(input, "session_id"), "unreadable");
-        if (hits.Count == 0 && generic.Count == 0 && converted.Count == 0 && !unreadableNotice) return null;
+        if (hits.Count == 0 && generic.Count == 0 && envHits.Count == 0 && converted.Count == 0 && !unreadableNotice) return null;
 
         var context = new List<string>();
         var user = new List<string>();
@@ -200,6 +210,13 @@ static class Hooks
                         "Ces valeurs restent utilisables via secret run ; ne cherche pas à les afficher autrement.");
             user.Add($"valeur(s) du coffre masquée(s) dans la sortie de {tool} ({string.Join(", ", hits)})");
         }
+        if (envHits.Count > 0)
+        {
+            context.Add($"local-secrets a masqué des valeurs d'un .env encore en clair, trouvé par cette recherche : {string.Join(", ", envHits)}. " +
+                        "Ne recopie jamais un masque [masqué:...]. Pour utiliser ces valeurs, ouvre le .env en le nommant : elles " +
+                        "passent alors au coffre, puis secret run -- <commande>.");
+            user.Add($"valeur(s) d'un .env masquée(s) dans la sortie de {tool} ({string.Join(", ", envHits)})");
+        }
         if (generic.Count > 0)
         {
             context.Add($"local-secrets a masqué des valeurs qui ressemblent à des secrets : {string.Join(", ", generic)}. " +
@@ -213,7 +230,7 @@ static class Hooks
             ["hookEventName"] = "PostToolUse",
             ["additionalContext"] = string.Join(" ", context),
         };
-        if ((hits.Count > 0 || generic.Count > 0) && replaced != null) specific["updatedToolOutput"] = replaced;
+        if ((hits.Count > 0 || generic.Count > 0 || envHits.Count > 0) && replaced != null) specific["updatedToolOutput"] = replaced;
         return new JsonObject
         {
             ["systemMessage"] = "local-secrets : " + string.Join(" ; ", user),

@@ -414,6 +414,8 @@ static class SelfTest
         try { BackupCmd.DecryptPayload(payload, "mauvaise phrase de passe"); } catch (UserError) { wrong = true; }
         Check(wrong, "sauvegarde : mauvaise phrase refusée");
 
+        MaskingTests.Run(Check);
+
         Console.WriteLine(failures == 0 ? "Tous les tests passent." : $"{failures} test(s) en échec.");
         return failures == 0 ? 0 : 1;
     }

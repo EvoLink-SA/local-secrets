@@ -218,6 +218,12 @@ jetons reconnaissables et URL avec mot de passe. Les adresses et chemins faits d
 (`DBUS_SESSION_BUS_ADDRESS=unix:path=/run/user/1000/bus`) restent visibles. Le texte libre (une
 phrase dans un log) n'est pas couvert.
 
+Un mot de passe est masqué en entier, quels que soient ses caractères spéciaux. Restent visibles les
+valeurs qu'on ne distingue pas du code ou d'une variable : `Hello(World)`, `$MotDePasse`.
+
+Quand une recherche dans un dossier fait ressortir un `.env` encore en clair, ses valeurs sensibles
+sont masquées exactement, même celles-là. Le fichier n'est pas modifié.
+
 Conséquences : une valeur `[masqué:...]` n'est pas réutilisable par Claude (enregistre-la avec
 `secret set` s'il en a besoin) ; un enchaînement d'API où Claude doit relire un jeton renvoyé doit
 tenir dans un seul script ; Claude ne peut pas écrire un masque dans un fichier ni dans une
@@ -233,7 +239,8 @@ commande ; un faux positif reste possible sur un nom de secret qui n'en contient
 | partout | `secret config masking off` |
 | revenir en arrière | `secret config masking on` (avec `--here` pour un dossier) |
 
-Seul le masquage générique est concerné : les valeurs du coffre restent toujours masquées, les
+Seul le masquage générique est concerné : les valeurs du coffre et celles d'un `.env` trouvé par une
+recherche restent toujours masquées, les
 `.env` toujours convertis, les messages avec un mot de passe toujours bloqués. Claude ne peut ni
 couper le masquage ni autoriser une clé.
 

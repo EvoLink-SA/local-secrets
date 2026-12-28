@@ -191,6 +191,9 @@ out=$(hook pre-tool-use "{\"tool_name\":\"Bash\",\"tool_input\":{\"command\":\"c
 check 'printf "%s" "$out" | grep -q "\"permissionDecision\":\"deny\""' 'Bash lecture de key.json : refusé'
 out=$(hook post-tool-use "{\"tool_name\":\"Bash\",\"tool_input\":{\"command\":\"x\"},\"tool_response\":{\"stdout\":\"valeur: $pg\",\"stderr\":\"\"},\"cwd\":\"$proj\",\"session_id\":\"e2e\"}")
 check 'printf "%s" "$out" | grep -q "secret:monprojet/POSTGRES_PASSWORD" && ! printf "%s" "$out" | grep -qF "$pg"' 'sortie d un outil : valeur du coffre masquée'
+mkdir -p recherche && printf 'wifi_password=ma phrase (de passe) a moi\n' > recherche/.env
+out=$(hook post-tool-use "{\"tool_name\":\"Grep\",\"tool_input\":{\"pattern\":\"wifi\",\"path\":\"$proj\"},\"tool_response\":{\"content\":\"recherche/.env:1:wifi_password=ma phrase (de passe) a moi\"},\"cwd\":\"$proj\",\"session_id\":\"e2e\"}")
+check 'printf "%s" "$out" | grep -qF ":wifi_password]" && ! printf "%s" "$out" | grep -q "de passe)" && ! grep -q "secret://" recherche/.env' 'Grep sur un dossier : valeur du .env masquée, fichier non modifié'
 "$exe" lock > /dev/null
 payload="{\"tool_name\":\"Bash\",\"tool_input\":{\"command\":\"x\"},\"tool_response\":{\"stdout\":\"rien\",\"stderr\":\"\"},\"cwd\":\"$proj\",\"session_id\":\"e2e-verrou\"}"
 first=$(hook post-tool-use "$payload")

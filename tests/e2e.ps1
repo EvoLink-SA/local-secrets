@@ -400,6 +400,28 @@ try {
     $res = Hook 'user-prompt-submit' @{ prompt = 'regarde ce hooks.json : { "matcher": "Read|Edit|Grep|Bash|PowerShell|mcp__.*", "type": "command" }' }
     Check ($res.Trim().Length -eq 0) 'config JSON collée dans le chat, sans secret : message envoyé'
 
+    '26.12.28 : .env en clair trouvé par une recherche'
+    $found = Join-Path $proj 'dossier trouvé'
+    New-Item -ItemType Directory -Force $found | Out-Null
+    $odd = ',Qw7zR(t4;m', 'ma phrase (de passe) à moi', 'Hello(World)', 'valeur-annotee-simple', 'Zr"4!pL m8'
+    $foundText = "unifi_user=admin`nunifi_password=$($odd[0])`nwifi_password=$($odd[1])`nvpn_password=$($odd[2])`n# @secret`nCODE_PORTE=$($odd[3])`nsmtp_password=`"Zr\`"4!pL m8`"`n"
+    [IO.File]::WriteAllText((Join-Path $found '.env'), $foundText)
+    $n = 0
+    $lines = ($foundText.TrimEnd() -split "`n" | ForEach-Object { $n++; "dossier trouvé\.env:${n}:$_" }) -join "`n"
+    $grep = @{ tool_name = 'Grep'; tool_input = @{ pattern = 'i'; path = $proj }; tool_response = @{ mode = 'content'; content = $lines; numFiles = 1 } }
+    $content = (Hook 'post-tool-use' $grep | ConvertFrom-Json).hookSpecificOutput.updatedToolOutput.content
+    Check (-not ($odd | Where-Object { $content.Contains($_) }) -and -not $content.Contains('4!pL')) 'Grep sur un dossier : valeurs du .env masquées en entier'
+    Check ($content.Contains('unifi_user=admin') -and $content.Contains('CODE_PORTE=[masqué:') -and ($content -split "`n").Count -eq $n) 'Grep sur un dossier : le reste du résultat est intact'
+    Check ([IO.File]::ReadAllText((Join-Path $found '.env')) -eq $foundText) 'Grep sur un dossier : le .env n''est pas modifié'
+    $res = Hook 'post-tool-use' @{ tool_name = 'Bash'; cwd = $root; tool_input = @{ command = "cd '$proj' && grep -rn i ." }; tool_response = @{ stdout = "./dossier trouvé/.env:3:wifi_password=$($odd[1])`n"; stderr = '' } }
+    Check (-not $res.Contains('de passe)')) 'grep -rn après un cd : valeur masquée'
+    $res = Hook 'post-tool-use' @{ tool_name = 'Bash'; tool_input = @{ command = 'rg --heading i' }; tool_response = @{ stdout = "dossier trouvé/.env`n5:# @secret`n6:CODE_PORTE=$($odd[3])`n"; stderr = '' } }
+    Check (-not $res.Contains($odd[3])) 'rg --heading : valeur masquée'
+    $env:LOCAL_SECRETS_OUTPUT_MASKING = 'off'
+    $res = Hook 'post-tool-use' $grep
+    Remove-Item Env:LOCAL_SECRETS_OUTPUT_MASKING
+    Check (-not ($odd[0..3] | Where-Object { $res.Contains($_) })) 'masquage générique coupé : les valeurs du .env trouvé restent masquées'
+
     $time = (Measure-Command { Hook 'pre-tool-use' @{ tool_name = 'Read'; tool_input = @{ file_path = (Join-Path $proj 'README.md') } } }).TotalMilliseconds
     "  info   temps d'un hook sans rien à faire : {0:N0} ms" -f $time
 }

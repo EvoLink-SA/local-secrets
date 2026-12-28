@@ -64,7 +64,8 @@ static partial class Classifier
             if (!StrongNames.Contains(sensitive))
             {
                 // Un mot de passe n'a jamais la forme d'une IP, d'un FQDN, d'une URL ou d'un chemin.
-                if (StructuralKind(v) is { } structural) return new(false, structural);
+                // Une barre oblique en tête ne suffit pas pour un chemin : « /Qw7z!x » est un mot de passe.
+                if (StructuralKind(v) is { } structural && (!RootedPathRx().IsMatch(v) || IsReadablePath(v))) return new(false, structural);
                 var neutral = tokens.FirstOrDefault(NeutralTokens.Contains);
                 if (neutral != null && PlainKind(v) is { } plain) return new(false, $"{plain}, nom neutre ({neutral})");
             }
@@ -128,6 +129,15 @@ static partial class Classifier
         if (IsPlainUrl(v)) return "URL";
         if (RootedPathRx().IsMatch(v)) return "chemin";
         return null;
+    }
+
+    // Chemin dont au moins un morceau se lit (/run/secrets/db, C:\Users\x), sans caractère de mot de passe.
+    static bool IsReadablePath(string v)
+    {
+        if (v.Length < 8 && CharClasses(v) <= 2) return true;
+        if (v.IndexOfAny(['!', '#', '^', '"', '<', '>', '|', '&']) >= 0) return false;
+        return v.Split('/', '\\').Any(p => p.Length >= 3 && ReadableSegmentRx().IsMatch(p)
+                                          && CharClasses(string.Concat(p.Where(char.IsLetterOrDigit))) <= 2 && !LooksRandom(p));
     }
 
     public static string? PlainKind(string v)
@@ -249,10 +259,27 @@ static partial class Classifier
     // Vide, sans aucune lettre ni chiffre (« ... », « *** »), référence, variable ou modèle.
     static bool IsPlaceholder(string v) =>
         v.Length == 0 || !v.Any(char.IsLetterOrDigit) || v.StartsWith("secret://", StringComparison.OrdinalIgnoreCase)
-        || v[0] is '$' or '%' or '<' or '{' || PlaceholderRx().IsMatch(v);
+        || TemplateRx().IsMatch(v) || TypeWordRx().IsMatch(v) || PlaceholderRx().IsMatch(v);
 
     // Valeur à ne jamais masquer : vide, modèle, référence, variable, code, ou déjà masquée.
-    public static bool IsIgnorableValue(string v) => IsPlaceholder(v.Trim()) || CodeReferenceRx().IsMatch(v.Trim());
+    public static bool IsIgnorableValue(string v) => IsPlaceholder(v.Trim()) || IsCode(v.Trim());
+
+    // Expression de code (config.password, os.environ["X"], getpass(...), regex) et non une valeur.
+    // Une parenthèse, un crochet ou un point ne suffisent pas : un mot de passe peut en contenir.
+    static bool IsCode(string v)
+    {
+        if (DottedRx().Match(v) is { Success: true } dotted)
+            return !dotted.Groups["id"].Value.Split('.').Any(s => CharClasses(s.Replace("_", "")) >= 3);
+        if ((IndexRx().Match(v) is { Success: true } index && CharClasses(index.Groups["id"].Value.Replace("_", "").Replace(".", "")) <= 2) || ListRx().IsMatch(v) || ArrowRx().IsMatch(v) || RegexTextRx().IsMatch(v)) return true;
+        if (!v.Contains('(')) return false;
+        // Avec des espaces : appel suivi d'arguments, ou phrase avec une parenthèse.
+        if (v.Any(char.IsWhiteSpace) || ParenWordRx().IsMatch(v)) return true;
+        if (CallRx().Match(v) is not { Success: true } call) return false;
+        var rest = v[call.Length..];
+        if (rest.Length == 0 || rest is "b" or "f" or "r" or "u" || rest[^1] is '(' or ',' or '{' or '[' || rest[0] is '"' or '\'' or '$') return true;
+        var close = rest.LastIndexOf(')');
+        return close >= 0 && AfterCallRx().IsMatch(rest[(close + 1)..]);
+    }
 
     public static bool IsSensitiveName(string key)
     {
@@ -326,7 +353,7 @@ static partial class Classifier
 
     static bool LooksLikeSecretValue(string v)
     {
-        if (v.Length < 6 || IsPlaceholder(v) || CodeReferenceRx().IsMatch(v)) return false;
+        if (v.Length < 6 || IsPlaceholder(v) || IsCode(v)) return false;
         if (v[0] is '/' or ':') return false;
         if (BoolRx().IsMatch(v) || EmailRx().IsMatch(v) || StructuralKind(v) != null) return false;
         return IsPasswordLike(v) || IsHighEntropy(v);
@@ -347,7 +374,7 @@ static partial class Classifier
     [GeneratedRegex("^" + JwtPattern + "$")] private static partial Regex JwtRx();
     [GeneratedRegex(@"(?<![A-Za-z0-9_\-])" + JwtPattern)] internal static partial Regex JwtInTextRx();
     [GeneratedRegex(@"-----BEGIN [A-Z0-9 ]*PRIVATE KEY-----|PuTTY-User-Key-File")] private static partial Regex PrivateKeyRx();
-    [GeneratedRegex(@"[a-zA-Z][a-zA-Z0-9+.\-]*://[^/\s:@]+:[^\s@/]+@")] private static partial Regex UrlCredRx();
+    [GeneratedRegex(@"[a-zA-Z][a-zA-Z0-9+.\-]*://[^/\s:@]*:[^\s@/]+@")] private static partial Regex UrlCredRx();
     [GeneratedRegex(@"(?i)(^|;)\s*(password|pwd|accountkey|sharedaccesskey|sharedaccesssignature|clientsecret|client_secret)\s*=\s*[^;\s]")] private static partial Regex ConnStrRx();
     [GeneratedRegex(@"(?i)hooks\.slack\.com/|discord(app)?\.com/api/webhooks/|webhook\.office\.com/|outlook\.office\.com/webhook|api\.telegram\.org/bot")] private static partial Regex WebhookRx();
     [GeneratedRegex(@"(?i)[?&](token|access_token|api_key|apikey|key|sig|signature|password|pwd|secret|auth|code)=[^&\s]{8,}")] private static partial Regex UrlSecretParamRx();
@@ -356,7 +383,23 @@ static partial class Classifier
 
     [GeneratedRegex(@"(?<![\w$.])[""']?(?<k>[0-9]*[A-Za-z_][A-Za-z0-9_.\-]{1,60})[""']?(?<sp>[ \t]*)(?<sep>[:=])[ \t]*(?<v>""[^""\r\n]{1,200}""|'[^'\r\n]{1,200}'|[^\s""'`]{1,200})")] private static partial Regex AssignmentInTextRx();
     [GeneratedRegex(@"^(x{3,}.*|\*+|\.{3,}|changeme|change_me|change-me|example|exemple|placeholder|todo|tbd|secret|password|motdepasse|mot_de_passe|your[_\-].*|my[_\-].*|none|null|undefined|redacted|\[secret:.*\]|\[masqué:.*\]|\[secret:.*|\[masqué:.*)$", RegexOptions.IgnoreCase)] private static partial Regex PlaceholderRx();
-    [GeneratedRegex(@"^[A-Za-z_]\w*(\.[A-Za-z_]\w*)+(\(.*)?$|\(|^[A-Za-z_][\w.]*\[")] private static partial Regex CodeReferenceRx();
+// Variable, modèle ou balise : ${X}, $(...), $env:X, %X%, %(x)s, <mot-de-passe>, {{ x }}, {x}.
+    // « $ », « % », « < » ou « { » suivis d'autre chose commencent un mot de passe comme un autre.
+    [GeneratedRegex(@"^(?:\$[{(]|\$\$?[A-Za-z_]\w*(?::[A-Za-z_]\w*)?(?:[,;)\]}""'`]*$|->|(?:\.[A-Za-z_]\w*)+[,;()]*$|\[[""'$\w]+\]|[/\\][\w./\\$\-]*$|\s|:?\$)" +
+                    @"|%[A-Za-z_]\w*%|%[sdvqr](?!\w)|%\(\w+\)|%\{[^}]*\}" +
+                    @"|<[\p{L}_\-]+$|<[\w\-.:|'\s]+>\W*$|<\(|</?[a-z][\w:\-]*\s|</?[a-z][a-z0-9\-]*>" +
+                    @"|\{\{|\{[\w.:!\-]*\}|\{\s*[""'$`]|\{\s*\w+\s*[,:}]|\{\s|\{$)")] private static partial Regex TemplateRx();
+    // Type d'un champ dans du code ou une documentation : « password: string | null ».
+    [GeneratedRegex(@"^(?:string|str|boolean|bool|number|int|integer|any|unknown|object|bytes|never|void|SecretStr|optional|required)(?:\[\])?(?:\?|\s.*|\|.*)?$", RegexOptions.IgnoreCase)] private static partial Regex TypeWordRx();
+    [GeneratedRegex(@"^(?<id>[A-Za-z_]\w*(?:\??\.[A-Za-z_]\w*)+)(?:(?:\|\||&&|\?\?|[<>]=?).*)?$")] private static partial Regex DottedRx();
+    [GeneratedRegex(@"^(?<id>[A-Za-z_][\w.]*)\[(?:$|[""'\\$]|[\w.\-+:\s\[\]]*\](?:$|[\[.,;:()?\s])|\w+(?:\s|,\s|,$))")] private static partial Regex IndexRx();
+    [GeneratedRegex(@"^\[(?:[""']|[\w\s,.\-]*\]$|\w+,\s)")] private static partial Regex ListRx();
+    [GeneratedRegex(@"^\(?[\w,]*\)?=>")] private static partial Regex ArrowRx();
+    [GeneratedRegex(@"^[(\[\\.^].*(?:\\[wsdSWDb]|\.[*+]|\[\^|\][*+{])")] private static partial Regex RegexTextRx();
+    [GeneratedRegex(@"^\([\p{L}_.\-]*[,)]\W*$|^[(\[{]+[bfru]{0,2}[""'$]")] private static partial Regex ParenWordRx();
+    [GeneratedRegex(@"^[!(]*[A-Za-z_]\w*(?:(?:\?\.|\.|::|->)[A-Za-z_]\w*)*\(")] private static partial Regex CallRx();
+    [GeneratedRegex(@"^(?:[,;)\]}""':?`]*$|\??\.[A-Za-z_]|\[|\()")] private static partial Regex AfterCallRx();
+    [GeneratedRegex(@"^[A-Za-z_.][\w.\- ]*$")] private static partial Regex ReadableSegmentRx();
     [GeneratedRegex(@"^(true|false|yes|no|on|off|oui|non|null|none|nil|enabled|disabled)$", RegexOptions.IgnoreCase)] private static partial Regex BoolRx();
     [GeneratedRegex(@"^[+\-]?\d+([.,]\d+)?$")] private static partial Regex NumberRx();
     [GeneratedRegex(@"^\d+(ms|s|m|h|d|w|min|sec)$", RegexOptions.IgnoreCase)] private static partial Regex DurationRx();

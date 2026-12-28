@@ -194,7 +194,7 @@ static partial class Guards
         return inSingle;
     }
 
-    static string EffectiveCwd(string command, string cwd)
+    internal static string EffectiveCwd(string command, string cwd)
     {
         var m = LeadingCdRx().Match(command);
         if (!m.Success) return cwd;
